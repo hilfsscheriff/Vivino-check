@@ -21,6 +21,7 @@ Die Reihenfolge ist der Punkt: ein hoher Ähnlichkeitswert darf ein Veto nicht
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from rapidfuzz import fuzz
@@ -37,6 +38,7 @@ from .names import (
     discriminating_tokens,
     extract_vintage,
     is_distinctive,
+    strip_accents,
     tokenize,
     tokenize_keep_producer,
 )
@@ -111,6 +113,14 @@ class _Prepared:
     def joined_known(self) -> str:
         return " ".join(self.tokens + sorted(self.alias_tokens))
 
+    # Auf der **Quellseite** ist die Klammer etwas anderes als auf unserer: dort
+    # stehen nicht von uns ergänzte Wörter, sondern Vivinos Zweitname des Weins —
+    # „Veuve Clicquot Brut **(Carte Jaune)**", „Clos des Papes **(Paul Avril)**". Was
+    # da steht, *nennt* die Quelle. Darum fragen Abdeckung, Anker und Kopfwort-Regel
+    # auf der Quellseite :attr:`known` statt :attr:`token_set` — siehe die Tests
+    # ``test_klammername_der_quelle_zaehlt_als_genannt`` und
+    # ``test_fremder_produzent_in_der_klammer_sperrt``.
+
 
 def prepare(name: str, vintage: int | None = None) -> _Prepared:
     toks = tokenize(name)
@@ -149,6 +159,11 @@ def _similarity(a: _Prepared, b: _Prepared) -> float:
     score = _ratios(a.joined, b.joined)
     if a.alias_tokens:
         score = max(score, _ratios(a.joined_known, b.joined))
+    # Dasselbe für die Klammer der Quelle: „Veuve Clicquot Brut (Carte Jaune)
+    # Champagne" kam ohne sie gegen „Veuve Clicquot Carte Jaune Brut" auf Score 78 —
+    # unter der Schwelle, obwohl die Quelle beide fehlenden Wörter nennt.
+    if b.alias_tokens:
+        score = max(score, _ratios(a.joined, b.joined_known))
     return score
 
 
@@ -224,6 +239,46 @@ def _qualifier_veto(retailer: _Prepared, source: _Prepared) -> str | None:
     return None
 
 
+#: Machart-Angaben aus mehreren Zeichen, die das Tokenisieren zerlegt — und die
+#: danach nichts mehr bedeuten, obwohl sie zwei Weine desselben Hauses trennen.
+#:
+#: * **Blanc de Blancs / Blanc de Noirs.** „Blanc" und „Blancs" sind Farbwörter und
+#:   dürfen einseitig fehlen. Hier bezeichnen sie aber die Machart: Schubis
+#:   „Champagne Ruinart brut" (der R de Ruinart, CHF 59.50) trug die 4.4 des Ruinart
+#:   Blanc de Blancs, den Schubi daneben für CHF 94 führt. Dieselbe Bauart wie
+#:   „Vintage" gegen den Brut ohne Jahrgang, und dieselbe Regel: einseitig heisst
+#:   anderer Wein.
+#: * **Wort mit Schrägstrich und Zahl.** „ÀN/2" zerfiel in „an" (zu kurz) und „2"
+#:   (Ziffer), und übrig blieb „Ànima Negra Àn" — der Erstwein desselben Guts, dessen
+#:   Note Otto's „Ànima Negra ÀN/2" trug. Die Zahl hinter dem Schrägstrich ist genau
+#:   die Angabe, die den Zweitwein benennt. Nur **eine** Ziffer: Ayalas „Blanc de
+#:   Blancs A/19" meint den Jahrgang 2019, und Mengen („1/2 Flasche") fallen ohnehin
+#:   durch, weil davor ein Wort stehen muss.
+_RE_BLANC_DE = re.compile(r"\bblanc\s+de\s+(blanc|noir)s?\b")
+_RE_SCHRAEGSTRICH = re.compile(r"\b([a-z]+)\s*/\s*(\d)(?![\d.,])")
+
+
+def _machart(prep: _Prepared) -> set[str]:
+    """Die Machart-Angaben eines Namens, lesbar geschrieben — Klammern zählen mit."""
+    hay = strip_accents((prep.raw or "").lower())
+    out = {
+        "Blanc de Blancs" if m.group(1) == "blanc" else "Blanc de Noirs"
+        for m in _RE_BLANC_DE.finditer(hay)
+    }
+    out |= {f"{m.group(1).upper()}/{m.group(2)}" for m in _RE_SCHRAEGSTRICH.finditer(hay)}
+    return out
+
+
+def _machart_veto(retailer: _Prepared, source: _Prepared) -> str | None:
+    """Machart-Angaben müssen auf beiden Seiten gleich sein — siehe :data:`_RE_BLANC_DE`."""
+    r_m, s_m = _machart(retailer), _machart(source)
+    if s_m - r_m:
+        return f"{', '.join(sorted(s_m - r_m))} nur in der Quell-Bezeichnung — anderer Wein"
+    if r_m - s_m:
+        return f"{', '.join(sorted(r_m - s_m))} nur in der Händler-Bezeichnung — anderer Wein"
+    return None
+
+
 def _colour_veto(retailer: _Prepared, source: _Prepared) -> str | None:
     """Farbe kippt den Match nur im Widerspruch.
 
@@ -257,7 +312,7 @@ def _distinctive_anchor_veto(retailer: _Prepared, source: _Prepared) -> str | No
     dieser bestimmte Wein sein, sondern ist ein Sammeleintrag.
     """
     r_dist = {t for t in retailer.token_set if is_distinctive(t)}
-    s_dist = {t for t in source.token_set if is_distinctive(t)}
+    s_dist = {t for t in source.known if is_distinctive(t)}
     if r_dist and not (r_dist & s_dist):
         return (
             f"kein gemeinsames unterscheidendes Wort — {_pretty(r_dist)} fehlt in der "
@@ -284,8 +339,14 @@ def _rival_producer_veto(retailer: _Prepared, source: _Prepared) -> str | None:
     Ohne :attr:`_Prepared.known` traf es sonst auch den *richtigen* Kandidaten: bei
     „Bicento 53 Red Passion (Nativ)" führt der Händlername ein paar Appellationswörter
     mit, die Vivino nicht nennt, und schon galten beide Seiten als eigenständig.
+
+    Was die Quelle in ihrer Klammer nennt, fehlt dem Händler nicht („Carte Jaune").
+    Als *eigenes* Wort der Quelle zählt die Klammer hier aber nicht: der erste Versuch
+    damit sperrte elf richtige Hannes-Reeh-Treffer, weil der Händler das Dorf „Andau"
+    anhängt und Vivino „(Rohstoff)" — zwei Beiwörter, kein zweiter Wein. Den Fall, für
+    den die Klammer zählen muss, fängt :func:`_kopfwort_veto`.
     """
-    r_only = {t for t in retailer.token_set - source.token_set if is_distinctive(t)}
+    r_only = {t for t in retailer.token_set - source.known if is_distinctive(t)}
     s_only = {t for t in source.token_set - retailer.known if is_distinctive(t)}
     if r_only and s_only:
         return (
@@ -293,6 +354,37 @@ def _rival_producer_veto(retailer: _Prepared, source: _Prepared) -> str | None:
             f"{_pretty(s_only)} in der Quelle"
         )
     return None
+
+
+def _kopfwort_veto(retailer: _Prepared, source: _Prepared) -> str | None:
+    """Der Händlername beginnt mit einem eigenen Namen, den die Quelle nicht kennt.
+
+    Denners „L'Oratoire des Papes Châteauneuf-du-Pape" (CHF 24.30) trug die 4.4 aus
+    20'592 Bewertungen von „Clos des Papes **(Paul Avril)** Châteauneuf-du-Pape" —
+    einem anderen Gut. Gemeinsam waren „Papes" und die Appellation, also drei von vier
+    Wörtern; „Oratoire" fehlte, und das reichte nur für „unsicher". Auf der Seite stand
+    der Wein damit als bester Rotwein des Laufs.
+
+    Das fehlende Wort ist hier aber nicht irgendein Beiwort, sondern das **erste** des
+    Händlernamens — der Name des Weins selbst. Und die Quelle führt dafür einen eigenen,
+    wenn auch nur in ihrer Klammer. Beides zusammen heisst: anderer Wein.
+
+    Die Position ist der Punkt. Hängt der Händler ein Dorf oder eine Appellation an
+    („Unplugged … Andau", „Pecorino Terre d'Abruzzo"), steht das hinten, und Vivinos
+    Klammer („(Rohstoff)", „(Unico)") ist ein Beiname desselben Weins.
+    """
+    if not retailer.tokens:
+        return None
+    kopf = retailer.tokens[0]
+    if not is_distinctive(kopf) or kopf in source.known:
+        return None
+    eigene = {t for t in source.known - retailer.known if is_distinctive(t)}
+    if not eigene:
+        return None
+    return (
+        f"'{kopf.capitalize()}' beginnt den Händlernamen und fehlt in der Quelle, die "
+        f"dafür {_pretty(eigene)} führt — anderer Wein"
+    )
 
 
 
@@ -557,7 +649,8 @@ def match_wine(
         )
 
     score = _similarity(r, s)
-    shared = r.token_set & s.token_set
+    # Was die Quelle in ihrer Klammer nennt, nennt sie — siehe :attr:`_Prepared.known`.
+    shared = r.token_set & s.known
     # Abdeckung über die **unterscheidenden** Wörter. Händlernamen tragen Region,
     # Land und Farbe mit, Vivino nennt sie oft nicht — jedes solche Wort drückte die
     # Abdeckung und liess einen richtigen Treffer als Zweitwein-Verdacht durchfallen.
@@ -577,9 +670,11 @@ def match_wine(
     # -- Vetos zuerst. Ein hoher Score darf sie nicht überstimmen. ------------
     vetos = (
         _qualifier_veto(r, s),
+        _machart_veto(r, s),
         _colour_veto(r, s),
         _distinctive_anchor_veto(r, s),
         _rival_producer_veto(r, s),
+        _kopfwort_veto(r, s),
         _prestige_prefix_veto(r, s),
         foreign_veto,
         _leading_cuvee_veto(r, s),
@@ -694,7 +789,7 @@ def match_wine(
     # unterscheidenden Bestandteil — fehlt der Produzent („Oeil de Perdrix Rosé"
     # ohne „Caves des Coteaux", „Bardolino Classico" ohne „Zeni"), bleibt es fuzzy.
     r_identity_tokens = [t for t in r.tokens if is_distinctive(t)]
-    s_identity_tokens = [t for t in s.tokens if is_distinctive(t)]
+    s_identity_tokens = [t for t in s.tokens + sorted(s.alias_tokens) if is_distinctive(t)]
     identity_complete = bool(r_identity_tokens) and not (
         set(r_identity_tokens) - set(s_identity_tokens)
     )

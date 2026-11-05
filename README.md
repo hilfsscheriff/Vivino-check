@@ -51,10 +51,18 @@ Matcher arbeitet darum in drei Schritten, und **Vetos schlagen den Ähnlichkeits
 1. **Normalisieren** — Akzente (`ß`→`ss`, `Ànima`→`anima`), Jahrgang, Volumen,
    Gebinde, rechtliche Bezeichnungen (`DOC`, `IGP`, `AOC`) und Betriebsformen
    (`Tenute`, `Château`, `Domaine`) raus.
-2. **Vetos** — fünf Regeln, die einen Match unabhängig vom Score verhindern:
+2. **Vetos** — Regeln, die einen Match unabhängig vom Score verhindern, unter anderem:
    * *Qualitätsstufe einseitig*: `Classico`, `Riserva`, `Superiore`, `Brut`, `Rosé` …
      → anderer Wein. Das trennt „Valpolicella Ripasso Superiore" von
      „Valpolicella Ripasso **Classico** Superiore".
+   * *Machart einseitig*: `Blanc de Blancs`, `Blanc de Noirs` und Zweitwein-Zeichen wie
+     `ÀN/2` → anderer Wein. „Champagne Ruinart brut" ist nicht der Ruinart Blanc de
+     Blancs, „Ànima Negra ÀN/2" nicht der Àn.
+   * *Kopfwort fehlt*: das erste Wort des Händlernamens fehlt in der Quelle, und die
+     Quelle führt dafür einen eigenen Namen, auch in ihrer Klammer → anderer Wein.
+     „L'Oratoire des Papes" ist nicht „Clos des Papes (Paul Avril)". Sonst gilt
+     Vivinos Klammer als genannt: „Veuve Clicquot Brut **(Carte Jaune)**" deckt den
+     Händlernamen „Carte Jaune" ab.
    * *Farbwiderspruch*: rot gegen weiss. Fehlt die Farbe nur einseitig, ist das
      belanglos — `Rosso` und `Bianco` sind regelmässig Teil des Appellationsnamens
      (Rosso del Veronese), und `Blanc` steckt in Rebsorten (Chenin Blanc).

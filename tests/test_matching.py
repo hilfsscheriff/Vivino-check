@@ -884,3 +884,139 @@ def test_ein_zweiter_unterschied_sperrt_weiterhin():
         "Champagne X Vintage Reserve 2012", "Champagne X 2012",
         retailer_vintage=2012, source_vintage=2012, source_has_vintage_rating=True,
     ).matched
+
+
+# -- Vier Fehlzuordnungen aus dem Lauf vom 30.10.2026 ------------------------
+# Aufgefallen beim Zusammenstellen von Weinvorschlägen aus der Seite: vier Weine
+# trugen die Note eines anderen Weins. Zwei standen deswegen ganz oben in der
+# Preis-Leistung — L'Oratoire des Papes als „bester Rotwein" für CHF 24.30.
+
+def test_klammername_der_quelle_zaehlt_als_genannt():
+    """Otto's „Veuve Clicquot Carte Jaune Brut" trug die 4.1 aus 255 Bewertungen der
+    „Carte d'Or" — statt der 4.3 aus 150'041 der Carte Jaune.
+
+    Vivino schreibt den gängigen Namen in Klammern: „Veuve Clicquot Brut **(Carte
+    Jaune)** Champagne". Die Klammer flog beim Tokenisieren weg, und dem richtigen Wein
+    fehlten damit genau die beiden Wörter, die ihn vom falschen unterscheiden: Score 78,
+    unter der Schwelle. Die Carte d'Or nannte wenigstens „Carte" und gewann mit 75 %
+    Abdeckung.
+    """
+    richtig = "Veuve Clicquot Brut (Carte Jaune) Champagne N.V."
+    falsch = "Veuve Clicquot Brut Carte d'Or Champagne N.V."
+    d = match_wine("Veuve Clicquot Carte Jaune Brut 75 cl", richtig)
+    assert d.matched, d.reason
+    assert d.coverage == 1.0
+    hits, _ = rank_candidates("Veuve Clicquot Carte Jaune Brut 75 cl",
+                              [(falsch, None, False), (richtig, None, False)])
+    assert hits and hits[0].decision.source_name == richtig
+
+
+def test_fremder_produzent_in_der_klammer_sperrt():
+    """Denners „L'Oratoire des Papes Châteauneuf-du-Pape" (CHF 24.30) trug die 4.4 aus
+    20'592 Bewertungen von **Clos des Papes** (Paul Avril) — einem anderen Gut, das
+    ein Mehrfaches kostet. Auf der Seite stand er damit als bester Rotwein des Laufs.
+
+    Gemeinsam waren nur „Papes" und die Appellation. Beide Seiten führen aber einen
+    eigenen Namen: „Oratoire" beim Händler, „Paul Avril" in Vivinos Klammer. Die Regel
+    gegen fremde Produzenten sah die Klammer nicht und liess den Treffer als „fuzzy"
+    durch.
+    """
+    d = match_wine("L’Oratoire des Papes Châteauneuf-du-Pape AOC",
+                   "Clos des Papes (Paul Avril) Châteauneuf-du-Pape 2022")
+    assert not d.matched
+    assert "Oratoire" in d.reason and "Avril" in d.reason
+
+
+def test_klammer_mit_bekanntem_namen_sperrt_nicht():
+    """Die Gegenprobe: nennt die Klammer nur, was der Händler auch nennt, bleibt es ein
+    Treffer — „Cune (CVNE)" ist ein Produzent mit Zweitnamen, nicht zwei."""
+    assert match_wine("Cune Rioja Crianza 2021", "Cune (CVNE) Rioja Crianza 2021").matched
+
+
+def test_blanc_de_blancs_ist_ein_eigener_wein():
+    """Schubis „Champagne Ruinart brut" (CHF 59.50) ist der R de Ruinart, Vivino 4.3. Er
+    trug die 4.4 aus 50'451 Bewertungen des **Blanc de Blancs**, den Schubi für CHF 94
+    daneben führt.
+
+    „Blanc" und „Blancs" gelten als Farbwörter und dürfen einseitig fehlen. In „Blanc
+    de Blancs" bezeichnen sie aber die Machart, und die trennt zwei Weine desselben
+    Hauses — dieselbe Bauart wie Vintage gegen den Brut ohne Jahrgang.
+    """
+    bdb = "Ruinart Blanc de Blancs Brut Champagne N.V."
+    r_de_r = "Ruinart Brut (R de Ruinart) Champagne N.V."
+    d = match_wine("Champagne Ruinart brut", bdb)
+    assert not d.matched
+    assert "Blanc de Blancs" in d.reason
+    hits, _ = rank_candidates("Champagne Ruinart brut",
+                              [(bdb, None, False), (r_de_r, None, False)])
+    assert [h.decision.source_name for h in hits] == [r_de_r]
+
+
+def test_blanc_de_blancs_auf_beiden_seiten_bleibt_ein_treffer():
+    assert match_wine("Champagne Ruinart blanc de blancs",
+                      "Ruinart Blanc de Blancs Brut Champagne N.V.").matched
+
+
+def test_blanc_de_noirs_ist_ebenfalls_ein_eigener_wein():
+    d = match_wine("Taisne Riocour Brut Champagne",
+                   "Taisne Riocour Blanc de Noirs Brut Champagne")
+    assert not d.matched
+    assert "Blanc de Noirs" in d.reason
+
+
+def test_zweitwein_mit_schraegstrich():
+    """Otto's „Ànima Negra ÀN/2" trug die Note des **Àn**, des Erstweins desselben Guts.
+
+    Beim Tokenisieren zerfiel „ÀN/2" in „an" und „2": das eine zu kurz, das andere eine
+    Ziffer — beides galt als bedeutungslos, und übrig blieb „Ànima Negra Àn". Der
+    Schrägstrich mit Zahl ist aber genau die Angabe, die den Zweitwein benennt.
+    """
+    assert not match_wine("Ànima Negra ÀN/2 75 cl", "Ànima Negra Àn 2022").matched
+    assert not match_wine("Ànima Negra Àn 2021", "Ànima Negra AN/2 2021").matched
+    assert match_wine("Ànima Negra ÀN/2 75 cl", "Ànima Negra AN/2 2023").matched
+
+
+def test_beiwoerter_hinten_und_klammer_der_quelle_sperren_nicht():
+    """Gegenprobe zur Kopfwort-Regel, gemessen an den gespeicherten Zuordnungen: die
+    erste Fassung zählte Vivinos Klammer überall als eigenes Wort der Quelle und
+    sperrte damit elf richtige Hannes-Reeh-Treffer. Der Händler hängt das Dorf
+    „Andau" an, Vivino schreibt „(Rohstoff)" — zwei Beiwörter, ein Wein."""
+    assert match_wine("Zweigelt Unplugged 2022 Hannes Reeh Andau",
+                      "Hannes Reeh Unplugged Zweigelt (Rohstoff)",
+                      retailer_vintage=2022).matched
+    assert match_wine("Pecorino Terre d'Abruzzo IGP 2025 Tenuta Ulisse",
+                      "Tenuta Ulisse Pecorino (Unico) 2025").matched
+    assert match_wine("Kreuth Terlaner Chardonnay DOC 2024 Terlan Kellerei",
+                      "Terlan (Terlano) Chardonnay Kreuth").matched
+
+
+def test_kopfwort_regel_trifft_auch_den_falschen_terlaner():
+    """Nebenbefund derselben Messung: „Kreuth Terlaner Chardonnay" hing auch an der
+    „Terlaner"-Cuvée desselben Hauses. Kreuth ist eine eigene Lage."""
+    assert not match_wine("Kreuth Terlaner Chardonnay DOC 2024 Terlan Kellerei",
+                          "Terlan (Terlano) Terlaner 2024").matched
+
+
+def test_jahrgangskuerzel_mit_schraegstrich_ist_kein_zweitwein():
+    """Ayala schreibt den Jahrgang als „A/19". Zwei Ziffern sind kein Zweitwein-Zeichen."""
+    assert match_wine("Blanc de Blancs A/19 Champagne Ayala",
+                      "Ayala Blanc de Blancs Brut Champagne",
+                      retailer_vintage=2019).matched
+
+
+def test_der_preis_der_blanc_de_blancs_regel():
+    """Was die Regel kostet, steht hier — damit es niemand für einen Fehler hält.
+
+    Gemessen an 4'797 gespeicherten Zuordnungen nimmt sie acht falsche Noten weg
+    (die beiden Ruinart Brut, Perrier-Jouët Belle Epoque, Château du Crest …) und
+    genau einen richtigen Wein: Schubis „Champagne Taittinger Comtes de Champagne
+    2014". Den Comtes gibt es nur als Blanc de Blancs, beim Händler steht es nicht
+    dabei. Paarweise ist das von „Champagne Ruinart brut" nicht zu unterscheiden —
+    dieselbe Lage wie beim Pol Roger oben: lieber eine Lücke als eine falsche Note.
+    """
+    d = match_wine("Champagne Taittinger Comtes de Champagne 2014",
+                   "Taittinger Comtes de Champagne Blanc de Blancs 2014",
+                   retailer_vintage=2014, source_vintage=2014,
+                   source_has_vintage_rating=True)
+    assert not d.matched
+    assert "Blanc de Blancs" in d.reason
