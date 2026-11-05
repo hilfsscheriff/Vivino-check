@@ -1020,3 +1020,45 @@ def test_der_preis_der_blanc_de_blancs_regel():
                    source_has_vintage_rating=True)
     assert not d.matched
     assert "Blanc de Blancs" in d.reason
+
+
+# -- Das Weingut vor dem Weinnamen ist kein Prestige-Wort ---------------------
+def test_weingut_vor_dem_weinnamen_ist_der_produzent():
+    """Nach der Kopfwort-Regel stand Denners „L'Oratoire des Papes" ohne Note da, obwohl
+    Vivino den richtigen Wein führt: „Ogier L'Oratoire des Papes Châteauneuf-du-Pape",
+    4.2 aus 2'133 Bewertungen.
+
+    Die Prestige-Regel sah in „Ogier" ein Wort vor dem Namen, wie „Dom" vor „Ruinart".
+    Vivino stellt aber jedem Jahrgangsnamen das Weingut voran, und das Weingut jedes
+    Kandidaten steht getrennt in der Antwort. Ist das Wort davor genau das Weingut, ist
+    es der Produzent, den der Händler weglässt.
+    """
+    haendler = "L’Oratoire des Papes Châteauneuf-du-Pape AOC"
+    ogier = "Ogier L'Oratoire des Papes Châteauneuf-du-Pape 2022"
+    d = match_wine(haendler, ogier, source_winery="Ogier")
+    assert d.matched, d.reason
+    # Ohne Weingut bleibt die alte Vorsicht: das Wort davor könnte „Dom" sein.
+    assert not match_wine(haendler, ogier).matched
+
+
+def test_dom_bleibt_ein_prestige_wort_auch_mit_weingut():
+    """Vivino führt Dom Ruinart unter dem Weingut „Ruinart" — „Dom" ist nie das Weingut."""
+    d = match_wine("Ruinart Blanc de Blancs", "Dom Ruinart Blanc de Blancs",
+                   source_winery="Ruinart")
+    assert not d.matched
+    assert "Dom" in d.reason
+
+
+def test_rangliste_reicht_das_weingut_durch():
+    """Der ganze Weg wie im Adapter: Clos des Papes fällt an der Kopfwort-Regel, Ogier
+    kommt mit seinem Weingut durch."""
+    hits, _ = rank_candidates(
+        "L’Oratoire des Papes Châteauneuf-du-Pape AOC",
+        [("Clos des Papes (Paul Avril) Châteauneuf-du-Pape 2022", 2022, True,
+          "Clos des Papes (Paul Avril)"),
+         ("Ogier L'Oratoire des Papes Châteauneuf-du-Pape 2022", 2022, True, "Ogier")],
+        retailer_vintage=2024,
+    )
+    assert [h.decision.source_name for h in hits] == [
+        "Ogier L'Oratoire des Papes Châteauneuf-du-Pape 2022"
+    ]

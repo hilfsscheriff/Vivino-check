@@ -619,7 +619,7 @@ def classify(
 
     ranked, ambiguous = rank_candidates(
         retailer_name,
-        [(c.name, c.year, c.has_vintage_rating) for c in candidates],
+        [(c.name, c.year, c.has_vintage_rating, c.winery) for c in candidates],
         retailer_vintage=retailer_vintage,
     )
 

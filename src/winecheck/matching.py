@@ -388,7 +388,9 @@ def _kopfwort_veto(retailer: _Prepared, source: _Prepared) -> str | None:
 
 
 
-def _prestige_prefix_veto(retailer: _Prepared, source: _Prepared) -> str | None:
+def _prestige_prefix_veto(
+    retailer: _Prepared, source: _Prepared, weingut: frozenset[str] = frozenset()
+) -> str | None:
     """Ein zusätzliches Wort **vor** dem Produzentennamen macht einen anderen Wein.
 
     „Ruinart Blanc de Blancs" gegen „**Dom** Ruinart Blanc de Blancs": derselbe Name,
@@ -399,6 +401,14 @@ def _prestige_prefix_veto(retailer: _Prepared, source: _Prepared) -> str | None:
     Die Abdeckung hilft hier nicht: der Händlername ist *vollständig* in der Quelle
     enthalten, die Ähnlichkeit entsprechend hoch. Genau darum braucht es die
     Positionsregel — nicht was fehlt entscheidet, sondern wo das Zusätzliche steht.
+
+    Ist das Wort davor aber das **Weingut** des Kandidaten, ist es kein Prestige-Wort,
+    sondern der Produzent, den der Händler weglässt. Vivino stellt das Weingut jedem
+    Jahrgangsnamen voran: Denners „L'Oratoire des Papes Châteauneuf-du-Pape" fand
+    „**Ogier** L'Oratoire des Papes Châteauneuf-du-Pape" (4.2) und lehnte ihn ab — als
+    stünde da „Dom". Mit dem Weingut ``weingut`` (Tokens, leer wenn unbekannt) ist das
+    zu unterscheiden; „Dom" ist nie ein Weingut, Vivino führt Dom Ruinart unter
+    „Ruinart".
     """
     r_seq, s_seq = retailer.tokens, source.tokens
     if not r_seq or not s_seq or len(s_seq) <= len(r_seq):
@@ -414,6 +424,8 @@ def _prestige_prefix_veto(retailer: _Prepared, source: _Prepared) -> str | None:
     if pos != 1:
         return None
     davor = [t for t in s_seq[:pos] if is_distinctive(t) and t not in retailer.known]
+    if davor and weingut and set(davor) <= weingut:
+        return None
     if davor:
         return (
             f"{_pretty(set(davor))} steht in der Quelle **vor** '{erstes_r.title()}' — "
@@ -629,15 +641,19 @@ def match_wine(
     retailer_vintage: int | None = None,
     source_vintage: int | None = None,
     source_has_vintage_rating: bool = False,
+    source_winery: str | None = None,
 ) -> MatchDecision:
     """Prüft, ob Händler- und Quell-Bezeichnung denselben Wein meinen.
 
     Args:
         source_has_vintage_rating: True, wenn die Quelle eine jahrgangsspezifische
             Bewertung liefert. Nur dann kann das Ergebnis ``exact`` werden.
+        source_winery: Weingut des Kandidaten, sofern die Quelle es getrennt
+            führt (Vivino). Siehe :func:`_prestige_prefix_veto`.
     """
     r = prepare(retailer_name, retailer_vintage)
     s = prepare(source_name, source_vintage)
+    weingut = frozenset(tokenize(source_winery)) if source_winery else frozenset()
 
     if not r.tokens or not s.tokens:
         return MatchDecision(
@@ -675,7 +691,7 @@ def match_wine(
         _distinctive_anchor_veto(r, s),
         _rival_producer_veto(r, s),
         _kopfwort_veto(r, s),
-        _prestige_prefix_veto(r, s),
+        _prestige_prefix_veto(r, s, weingut),
         foreign_veto,
         _leading_cuvee_veto(r, s),
         _cuvee_before_producer_name_veto(r, s),
@@ -989,14 +1005,16 @@ def _sortierung(d: MatchDecision) -> tuple[float, float, int]:
 
 def rank_candidates(
     retailer_name: str,
-    candidates: list[tuple[str, int | None, bool]],
+    candidates: list[tuple],
     *,
     retailer_vintage: int | None = None,
 ) -> tuple[list[Ranked], bool]:
     """Bewertet alle Kandidaten einer Quelle.
 
     Args:
-        candidates: ``(name, vintage, has_vintage_rating)`` je Kandidat.
+        candidates: ``(name, vintage, has_vintage_rating)`` je Kandidat, wahlweise
+            mit dem Weingut als viertem Feld — siehe ``source_winery`` in
+            :func:`match_wine`.
 
     Returns:
         ``(sortierte Treffer, ambiguous)``. ``ambiguous`` ist True, wenn zwei
@@ -1004,13 +1022,14 @@ def rank_candidates(
         gewählt, sondern es werden bis zu drei zur Auswahl ausgegeben.
     """
     hits: list[Ranked] = []
-    for i, (name, vintage, has_vr) in enumerate(candidates):
+    for i, (name, vintage, has_vr, *weingut) in enumerate(candidates):
         d = match_wine(
             retailer_name,
             name,
             retailer_vintage=retailer_vintage,
             source_vintage=vintage,
             source_has_vintage_rating=has_vr,
+            source_winery=weingut[0] if weingut else None,
         )
         if d.matched:
             hits.append(Ranked(i, d))
