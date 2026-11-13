@@ -36,14 +36,18 @@ wird kein Schutzmechanismus umgangen und keine Anmeldung benötigt.
 from __future__ import annotations
 
 import json
+import re
 import time
+import unicodedata
+from collections import Counter, defaultdict
 from typing import Any, Iterator
+from urllib.parse import unquote, urlparse
 
 from ..fetching import Blocked
 
 from ..models import Offer, VivinoResult, VivinoStatus
 from ..ratings.vivino import API_URL, PER_PAGE, saat_payload, _struktur
-from .base import FetchReport, RetailerAdapter
+from .base import FetchReport, RetailerAdapter, _join
 
 #: Die Farben, die dieses Projekt führt — dieselben wie bei der Bewertungsabfrage.
 #: Ohne Angabe liefert die Schnittstelle auch Sake und Bier.
@@ -59,6 +63,91 @@ FLASCHE_075 = 1
 #: reduziert führt (484 Rotweine beim Bauen). Die Grenze ist eine Reissleine gegen
 #: eine Endlosschleife, keine inhaltliche Beschränkung.
 MAX_SEITEN = 20
+
+
+#: Wo ein Händler sitzt, steht nicht in der Angebotsliste, nur unter dieser Adresse.
+HAENDLER_URL = "https://www.vivino.com/api/merchants/{}"
+
+#: Händler aus diesen Ländern gelten. Alle anderen nicht, auch wenn Vivino sie für die
+#: Schweiz listet.
+#:
+#: Gemeldet am 13.11.2026: „Billecart-Salmon Vintage 2013" stand für CHF 48.95 in den
+#: Aktionen, Vivino 4.3, Platz vier der Champagner bis CHF 50. Verkauft wird er von
+#: WineNZ.com in Neuseeland für NZ$ 199.99, und der Laden liefert laut eigener Seite
+#: nach Neuseeland, Australien, Asien, Grossbritannien und in die USA, nicht in die
+#: Schweiz. Vivinos Schnittstelle meldet trotzdem ``ships_to_me: true``; auf das Feld
+#: ist kein Verlass.
+#:
+#: Auch wo ein ausländischer Händler liefert, stimmt der Vergleich nicht: der Preis
+#: enthält fremde Mehrwertsteuer, aber weder Einfuhrsteuer noch Zollabwicklung.
+#: Gemessen am selben Tag: 813 Angebote von 58 Händlern, davon 12 von Händlern in
+#: Deutschland, Österreich, Frankreich und Neuseeland.
+ERLAUBTE_LAENDER = frozenset({"ch", "li"})
+
+#: Händler mit Sitz im Ausland, die trotzdem gelten — jeder mit Grund.
+HAENDLER_AUSNAHMEN: dict[int, str] = {
+    # Vivino selbst (Sitz Dänemark). Das sind die ``xdo``-Angebote, die Vivino für
+    # die Schweiz in Franken verkauft und ausliefert — 310 der 813 Angebote am
+    # 13.11.2026, darunter Bollinger und Laurent-Perrier Rosé, beide nachgeprüft.
+    34759: "Vivino",
+    # „Vino.com - Switzerland": italienischer Händler mit eigenem Schweizer Laden,
+    # Preise in Franken inklusive Schweizer Abgaben. 44 Angebote am 13.11.2026.
+    35771: "Vino.com - Switzerland",
+}
+
+#: Woran zu erkennen ist, dass eine Händleradresse die Appellation ausschreibt —
+#: Gerstl etwa baut sie als ``…-bourgogne-chardonnay-aoc-fra-267497-2024/p``. Nur dann
+#: sagt das Fehlen von „1er Cru" in der Adresse etwas aus.
+_APPELLATION_IN_ADRESSE = re.compile(
+    r"(^|[-_/])(aoc|aop|doc|docg|doca|doq|do|igt|igp|dop|pdo)([-_/]|$)"
+)
+
+
+def _klartext(text: str) -> str:
+    t = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return " " + re.sub(r"[^a-z0-9]+", " ", t) + " "
+
+
+def _lagenstufe(text: str) -> str:
+    """Burgunder Lagenstufe: ``grand``, ``premier`` oder ``keine``.
+
+    Bordeaux' „Grand Cru Classé" und „Cru Bourgeois" sind Klassierungen des Guts,
+    keine Lage — sie zählen darum nicht. Das ist gesetzt, nicht gemessen: unter den
+    Angeboten vom 13.11.2026 trug keine Bordeaux-Adresse eine Appellationsangabe,
+    die Prüfung hätte sie also ohnehin nicht erreicht.
+    """
+    t = _klartext(text)
+    t = re.sub(r" (premier )?grand cru class\w* | cru class\w* | cru bourgeois ", " ", t)
+    if " grand cru " in t:
+        return "grand"
+    if re.search(r" (1er|premier|1) cru ", t):
+        return "premier"
+    return "keine"
+
+
+def widerspricht_der_adresse(angebot: str, name: str, region: str) -> bool:
+    """Verkauft die Händlerseite eine andere Lagenstufe als den Wein, den Vivino nennt?
+
+    Gemeldet am 13.11.2026: „Marc Morey Chassagne-Montrachet 1er Cru 'En Virondot'
+    2024" stand für CHF 40.50 mit Vivino 4.3 auf Platz drei der Weissweine bis
+    CHF 50. Vivinos Angebot führt aber auf Gerstls
+    ``2024-domaine-marc-morey-bourgogne-chardonnay-aoc``: einen Bourgogne AOC, die
+    unterste Stufe desselben Hauses. Die Note gehört zum 1er Cru, der Preis zum
+    Bourgogne.
+
+    Geprüft wird nur, wo die Adresse die Appellation ausschreibt, und nur die
+    Lagenstufe — ein Widerspruch dort ist eindeutig. An den 389 Angeboten mit
+    Händleradresse vom 13.11.2026 schlug die Regel genau einmal an, beim Marc Morey;
+    die elf echten 1er-Cru-Angebote von Gerstl (Pommard, Beaune, Vosne-Romanée)
+    blieben unberührt.
+    """
+    host = urlparse(angebot).netloc.lower()
+    if not host or host.endswith("vivino.com"):
+        return False
+    pfad = unquote(urlparse(angebot).path).lower()
+    if not _APPELLATION_IN_ADRESSE.search(pfad):
+        return False
+    return _lagenstufe(pfad) != _lagenstufe(f"{name} {region}")
 
 
 def _preis(m: dict) -> dict | None:
@@ -102,6 +191,11 @@ class VivinoShopAdapter(RetailerAdapter):
         from ..zuordnung import marktplatz_laden
 
         self._korrekturen = marktplatz_laden()
+        #: Sitzland je Händler-ID, einmal je Lauf nachgeschlagen. ``None`` heisst: nicht
+        #: zu erfahren — und dann gilt das Angebot nicht.
+        self._laender: dict[int, str | None] = {}
+        #: Was aus welchem Grund verworfen wurde, für die Meldung im Bericht.
+        self._verworfen: Counter[str] = Counter()
 
     # -- Netz --------------------------------------------------------------
     def _seite(self, farbe: int, seite: int) -> list[dict]:
@@ -137,6 +231,22 @@ class VivinoShopAdapter(RetailerAdapter):
                 if len(treffer) < PER_PAGE:
                     break
 
+    def _haendler_gilt(self, haendler_id: int) -> bool:
+        if haendler_id in HAENDLER_AUSNAHMEN:
+            return True
+        if haendler_id not in self._laender:
+            land = None
+            if self.fetcher is not None:
+                try:
+                    res = self.fetcher.get(HAENDLER_URL.format(haendler_id), expect_json=True)
+                    if res.ok:
+                        daten = (json.loads(res.text).get("merchant") or {})
+                        land = ((daten.get("country") or {}).get("code") or "").lower() or None
+                except (Blocked, json.JSONDecodeError, AttributeError):
+                    land = None
+            self._laender[haendler_id] = land
+        return self._laender[haendler_id] in ERLAUBTE_LAENDER
+
     # -- Umsetzung ---------------------------------------------------------
     def _offer(self, m: dict) -> Offer | None:
         p = _preis(m)
@@ -151,6 +261,12 @@ class VivinoShopAdapter(RetailerAdapter):
         # Nur die 0,75-l-Flasche. Andere Gebinde nennen ihre Stückzahl nicht.
         flasche = (p.get("bottle_type") or {}).get("id")
         if flasche != FLASCHE_075:
+            return None
+
+        # Nur Händler mit Sitz in der Schweiz (Begründung bei ERLAUBTE_LAENDER).
+        haendler = p.get("merchant_id")
+        if isinstance(haendler, int) and not self._haendler_gilt(haendler):
+            self._verworfen["Händler ausserhalb der Schweiz"] += 1
             return None
 
         # Wie viele Flaschen man abnehmen muss. Der Betrag gilt **je Flasche** und ist
@@ -225,12 +341,27 @@ class VivinoShopAdapter(RetailerAdapter):
                 f"{korrektur.geprueft_am})"
             )
 
+        # Verkauft die Händlerseite eine andere Lagenstufe, gehören Preis und Note zu
+        # zwei Weinen. Welcher Wein dort wirklich steht, lässt sich nicht sicher sagen —
+        # also weder Note noch Preis (Begründung bei ``widerspricht_der_adresse``).
+        region = ((wein.get("region") or {}).get("name") or "")
+        if korrektur is None and widerspricht_der_adresse(angebot, name, region):
+            self._verworfen["Händlerseite nennt eine andere Lagenstufe"] += 1
+            self.melde_luecke(
+                f"{name} {jahrgang or ''}: Händlerseite nennt eine andere Lagenstufe "
+                f"({angebot}) — verworfen".replace("  ", " ")
+            )
+            return None
+
         note = stat.get("ratings_average")
         anzahl = stat.get("ratings_count")
         if korrektur is None and isinstance(note, (int, float)) and wein_id:
             self.bewertungen.append({
                 "name": name, "vintage": jahrgang, "wine_id": wein_id,
                 "rating": float(note), "rating_count": anzahl, "url": wein_url,
+                # Die Adresse des Angebots, damit ``fetch`` die Note wieder entfernen
+                # kann, wenn sich das Angebot als mehrdeutig herausstellt.
+                "angebot": url,
                 # Die Farbe. Sie kommt aus Vivinos Weindatenbank und ist damit
                 # verlässlicher als jede Namensanalyse — ohne sie fielen 400 Weine
                 # auf "unbekannt" zurück, weil Namen wie "Astrale Special Edition"
@@ -294,6 +425,7 @@ class VivinoShopAdapter(RetailerAdapter):
 
     def fetch(self):
         offers: list[Offer] = []
+        weine_je_adresse: dict[str, set] = defaultdict(set)
         gesehen: set[str] = set()
         try:
             for m in self._alle():
@@ -308,15 +440,54 @@ class VivinoShopAdapter(RetailerAdapter):
                 if offer is not None:
                     gesehen.add(schluessel)
                     offers.append(offer)
+                    wein = ((m.get("vintage") or {}).get("wine") or {})
+                    weine_je_adresse[offer.url].add(wein.get("id") or offer.name)
         except Blocked as exc:
             return FetchReport(retailer=self.cfg.key, status="blocked", message=str(exc))
 
+        offers = self._ohne_mehrdeutige(offers, weine_je_adresse)
+
+        message = f"{len(self.bewertungen)} Noten kamen mit — kein Namensabgleich nötig"
+        for grund, zahl in sorted(self._verworfen.items()):
+            message = _join(message, f"{zahl} verworfen: {grund}")
+        # Die Hinweise gingen bisher verloren: dieser Adapter ersetzt ``fetch`` der
+        # Basisklasse, und nur die hängte sie an. Auch die geprüften Korrekturen aus
+        # ``sources/vivino-zuordnung.yaml`` meldeten sich darum nie im Bericht.
+        for hinweis in self._hinweise:
+            message = _join(message, hinweis)
         return FetchReport(
             retailer=self.cfg.key,
             status="ok" if offers else "empty",
             offers=offers,
-            message=f"{len(self.bewertungen)} Noten kamen mit — kein Namensabgleich nötig",
+            message=message,
         )
+
+    def _ohne_mehrdeutige(self, offers: list[Offer], weine_je_adresse: dict) -> list[Offer]:
+        """Angebote, deren Händlerseite Vivino mehreren Weinen zuordnet, fallen weg.
+
+        Eine Seite verkauft einen Wein. Hängt Vivino zwei verschiedene daran, ist
+        mindestens eine Zuordnung falsch, und welche, steht nicht in den Daten.
+
+        Gemessen am 13.11.2026: 11 Händlerseiten mit je zwei Weinen (22 Angebote), zehn
+        der Seiten bei Gerstl — Franck Pascal dreimal (die „Cuvée de Réserve" hing jedes Mal
+        an der Seite eines anderen Weins), Clos Venturi Blanc und Rosé an derselben
+        Seite, Feraud „Vieille Syrah" und „Blanc de Rolle" ebenso. Die Noten reichten
+        von 3.7 bis 4.5; der Bericht hätte für zwei Weine einen Preis gezeigt, den es
+        nur für einen gibt.
+
+        Verworfen werden beide, auch der vermutlich richtige: eine ehrliche Lücke
+        kostet eine Zeile, eine falsche Note das Vertrauen ins Werkzeug.
+        """
+        mehrdeutig = {
+            adresse for adresse, weine in weine_je_adresse.items()
+            if len(weine) > 1 and not urlparse(adresse).netloc.lower().endswith("vivino.com")
+        }
+        if not mehrdeutig:
+            return offers
+        behalten = [o for o in offers if o.url not in mehrdeutig]
+        self._verworfen["Händlerseite gehört zu mehreren Vivino-Weinen"] += len(offers) - len(behalten)
+        self.bewertungen = [b for b in self.bewertungen if b.get("angebot") not in mehrdeutig]
+        return behalten
 
     # -- Noten weiterreichen ------------------------------------------------
     def saee_bewertungen(self, cache) -> int:

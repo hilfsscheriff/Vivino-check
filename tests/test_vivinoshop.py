@@ -69,6 +69,8 @@ def test_note_wird_zum_saeen_gesammelt(adapter):
         "name": "Imperial Rioja Reserva", "vintage": 2020, "wine_id": 222,
         "rating": 4.4, "rating_count": 900,
         "url": "https://www.vivino.com/w/222",
+        # Die Angebotsadresse, damit eine mehrdeutige Seite die Note wieder verliert.
+        "angebot": "https://www.vivino.com/w/222?year=2020",
         # Die Farbe muss mit. Ohne sie fielen 400 Weine auf "unbekannt" zurück,
         # weil Namen wie "Astrale Special Edition" kein Farbwort enthalten.
         "wine_type_id": 1,
