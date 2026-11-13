@@ -1,0 +1,48 @@
+# Bewertungen, die mit Absicht aus dem Cache genommen wurden.
+#
+# WOZU
+# `ratings-export` überschreibt die versionierte Sicherung (state/ratings-cache.json)
+# nicht, wenn ihr danach Schlüssel fehlen würden — die Datei ist die einzige Sicherung
+# der Noten, der Cache steht nicht im Git. Diese Sperre kann aber nicht unterscheiden
+# zwischen einer Note, die verloren ging, und einer, die man **entfernt hat, weil sie
+# falsch war**.
+#
+# Gemessen am 13.11.2026: seit dem Wochenlauf vom 09.10.2026 brach der Export jede
+# Woche mit „2 Schlüssel der bestehenden Datei fehlen" ab. Die Sicherung stand damit
+# zwei Monate still — 5849 Zeilen gegen 9549 im Cache, 3700 Noten ungesichert —, und
+# die Meldung riet zu `ratings-import`. Das hätte genau die beiden falschen Noten
+# zurück in den Cache gespielt, deretwegen sie fehlten.
+#
+# Was hier steht, gilt beim Export nicht als Verlust und wird beim Import nicht
+# zurückgeholt.
+#
+# WAS EIN EINTRAG BELEGEN MUSS
+# Den Anlass: welcher Fehler, wo gemeldet, welcher Commit. Ein Schlüssel ohne Grund
+# gehört nicht hierher — dann ist er vermutlich wirklich verloren.
+#
+# SCHLÜSSEL
+# source, name_key und vintage genau so, wie sie in state/ratings-cache.json stehen
+# (vintage als Text, ohne Jahrgang leer lassen).
+version: 1
+
+verworfen:
+  - source: vivino
+    name_key: charles heidsieck champagne brut
+    vintage: "2018"
+    verworfen_am: "2026-09-14"
+    grund: >
+      Hing am „Charles Heidsieck Brut Millésimé 2018" (/w/86297), weil „millesime"
+      beim Normalisieren als Verpackungsrauschen wegfiel und aus beiden Weinen derselbe
+      Schlüssel wurde. Mit Commit 3fa5b20 ist „Millésimé" unterscheidend; der Wein
+      steht seither unter „charles heidsieck champagne brut millesime". Der alte
+      Schlüssel trug eine falsche Note.
+
+  - source: vivino
+    name_key: champagne cuvee speciale nicolas feuillatte brut frankreich
+    vintage: "2019"
+    verworfen_am: "2026-09-14"
+    grund: >
+      Derselbe Anlass (Commit 3fa5b20). Das Coop-Angebot heisst „Cuvée Spéciale
+      Millésime Nicolas Feuillatte" und steht seither unter dem Schlüssel mit
+      „millesime" im Cache (wine_level, /w/1294819). Der alte Schlüssel ohne das Wort
+      ist von keinem Angebotsnamen mehr erreichbar.

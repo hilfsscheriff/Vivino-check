@@ -45,6 +45,7 @@ from .aggregate import (
     resolve_shared_ratings,
 )
 from .cache import Cache
+from .zuordnung import verworfene_noten_laden
 from .config import SourceConfig, load_registry, Registry
 from .fetching import Blocked, Fetcher
 from .models import Offer, PriceConfidence, VivinoStatus, WineRow
@@ -532,6 +533,22 @@ RATINGS_FILE = Path("state/ratings-cache.json")
 PREISE_FILE = Path("state/preisverlauf.csv")
 
 
+def _schluessel(r: dict) -> tuple[Any, Any, str | None]:
+    """Der Schlüssel einer Notenzeile, mit dem Jahrgang als Text wie in der Datei."""
+    jahr = r.get("vintage")
+    return (r.get("source"), r.get("name_key"), str(jahr) if jahr not in (None, "") else None)
+
+
+def verlorene_schluessel(vorher: list, neu: list, verworfen: set) -> set:
+    """Schlüssel der bestehenden Sicherung, die der neue Satz nicht mehr führt.
+
+    Bewusst verworfene Noten zählen nicht: ihr Fehlen ist der Zweck.
+    """
+    alt = {_schluessel(r) for r in vorher if isinstance(r, dict)}
+    jetzt = {_schluessel(r) for r in neu if isinstance(r, dict)}
+    return alt - jetzt - set(verworfen)
+
+
 @app.command("ratings-export")
 def ratings_export(
     out: Path = typer.Option(RATINGS_FILE, "--out"),
@@ -577,22 +594,28 @@ def ratings_export(
         # Verglichen wird darum die Abdeckung: verliert der neue Satz Schlüssel, die
         # die Datei führt, bleibt sie stehen. Der Weg dazu ist ``ratings-import`` vor
         # dem Export — dann trägt die Datei die Vereinigung.
+        #
+        # Ausgenommen sind Noten, die mit Absicht entfernt wurden, weil sie falsch
+        # waren (``sources/noten-verworfen.yaml``). Ohne diese Ausnahme stand die
+        # Sicherung vom 09.10. bis 13.11.2026 still: zwei verworfene Champagner-Noten
+        # galten als Verlust, und jeder Wochenlauf brach hier ab — 3700 neue Noten
+        # blieben ungesichert, ohne dass der Lauf als fehlgeschlagen galt.
         if isinstance(vorher, list) and vorher:
-            def schluessel(satz):
-                return {
-                    (r.get("source"), r.get("name_key"), r.get("vintage"))
-                    for r in satz if isinstance(r, dict)
-                }
-            verloren = schluessel(vorher) - schluessel(rows)
+            verloren = verlorene_schluessel(vorher, rows, verworfene_noten_laden())
             if verloren:
+                beispiele = "\n".join(
+                    f"    {q} | {k} | {j or '–'}" for q, k, j in sorted(verloren, key=str)[:10]
+                )
                 _echo(
                     f"Abbruch: {len(verloren)} Schlüssel der bestehenden Datei fehlen im "
-                    f"neuen Satz ({len(rows)} gegen {len(vorher)} Zeilen).\n"
+                    f"neuen Satz ({len(rows)} gegen {len(vorher)} Zeilen):\n{beispiele}\n"
                     f"  Die Datei ist die einzige Sicherung der Bewertungen — der Cache "
                     f"steht nicht im Git.\n"
-                    f"  Erst 'wine-check ratings-import' laufen lassen, dann exportieren; "
-                    f"dann trägt die Datei die Vereinigung beider Klone.\n"
-                    f"  Mit --force überschreiben, wenn der Verlust gewollt ist.",
+                    f"  Fehlen sie versehentlich: 'wine-check ratings-import', dann "
+                    f"exportieren.\n"
+                    f"  Wurden sie entfernt, weil die Note falsch war: mit Grund in "
+                    f"sources/noten-verworfen.yaml eintragen. Ein Import holte sie sonst "
+                    f"zurück.",
                     err=True,
                 )
                 raise typer.Exit(2)
@@ -614,7 +637,15 @@ def ratings_import(
         _echo(f"{src} nicht gefunden — nichts einzuspielen.", err=True)
         return
     cache = Cache.open(cache_path)
-    n = cache.import_ratings(json.loads(src.read_text(encoding="utf-8")), overwrite=overwrite)
+    # Was mit Absicht entfernt wurde, bleibt draussen. Die Datei führt solche Noten
+    # noch, solange der Export an ihnen scheiterte — ein Import spielte sonst genau die
+    # falschen Noten zurück, deretwegen sie fehlen.
+    verworfen = verworfene_noten_laden()
+    satz = [
+        r for r in json.loads(src.read_text(encoding="utf-8"))
+        if _schluessel(r) not in verworfen
+    ]
+    n = cache.import_ratings(satz, overwrite=overwrite)
     cache.close()
     _echo(f"{n} Bewertungen aus {src} übernommen")
 

@@ -127,3 +127,33 @@ def marktplatz_laden(pfad: Path | None = None) -> dict[str, Marktplatzkorrektur]
             geprueft_am=str(roh.get("geprueft_am") or ""),
         )
     return aus
+
+
+#: Wo die bewusst verworfenen Noten stehen. Begründung und Anlass in der Datei selbst.
+VERWORFEN_PATH = Path("sources/noten-verworfen.yaml")
+
+
+def verworfene_noten_laden(pfad: Path | None = None) -> set[tuple[str, str, str | None]]:
+    """Schlüssel (source, name_key, vintage) der Noten, die mit Absicht fehlen.
+
+    Derselbe Schlüssel wie in ``state/ratings-cache.json``. Ein Jahrgang wird als Text
+    geführt, weil die Datei ihn so speichert; fehlt er, ist er ``None``.
+
+    Einträge ohne Grund werden **nicht** übernommen: ohne Anlass lässt sich ein
+    absichtlich entfernter Schlüssel nicht von einem verlorenen unterscheiden, und
+    genau diese Unterscheidung ist der Zweck der Liste.
+    """
+    p = pfad or VERWORFEN_PATH
+    if not p.exists():
+        return set()
+    daten = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    aus: set[tuple[str, str, str | None]] = set()
+    for roh in daten.get("verworfen") or []:
+        quelle = str(roh.get("source") or "").strip()
+        schluessel = str(roh.get("name_key") or "").strip()
+        grund = str(roh.get("grund") or "").strip()
+        if not quelle or not schluessel or not grund:
+            continue
+        jahr = roh.get("vintage")
+        aus.add((quelle, schluessel, str(jahr) if jahr not in (None, "") else None))
+    return aus
