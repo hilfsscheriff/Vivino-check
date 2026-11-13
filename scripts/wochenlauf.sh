@@ -38,9 +38,9 @@ sage "── Wochenlauf gestartet"
 # passiert: der Lauf vom 14.08. arbeitete 48 Commits hinterher, fand 616 statt 1564
 # Weine und wurde von der Reissleine zu Recht gestoppt.
 #
-# Hier darf zurückgesetzt werden, weil in diesem Klon nichts von Hand entsteht: er
-# holt den Stand, rechnet und schiebt das Ergebnis zurück. Die Arbeitskopie unter
-# ~/Library/CloudStorage bleibt unberührt.
+# Das galt, solange in diesem Klon nichts von Hand entstand. Seit dem 10.11.2026 ist
+# er zugleich die Arbeitskopie — wie der Reset das berücksichtigt, steht unten bei
+# "Nur einen Klon gibt es" vor dem git fetch.
 # -- Sperre: nur ein Lauf zur Zeit ------------------------------------------
 # Das Skript nennt den Handstart selbst als vorgesehenen Weg, und der launchd-Auftrag
 # holt verpasste Termine beim naechsten Aufwachen nach — also genau dann, wenn sich
@@ -111,8 +111,32 @@ if ! netz_da; then
   sage "Netz da — weiter."
 fi
 
+# Nur einen Klon gibt es seit dem Umzug am 10.11.2026: ~/winecheck ist eine
+# Verknüpfung auf ~/Projekte/Privat/tools/winecheck, und dort wird auch von Hand
+# entwickelt. Ein blindes ``reset --hard`` verwürfe freitags um 07:00 jede nicht
+# eingecheckte Arbeit an Code und Listen. Darum zuerst nur die Dateien zurücksetzen,
+# die der Lauf selbst erzeugt — und nur dann hart auf origin/main, wenn danach
+# nichts Eingechecktes mehr geändert ist. Sonst nachziehen, soweit es ohne Konflikt
+# geht, und mit dem lokalen Stand arbeiten.
+#
+# Dasselbe gilt für Commits, die noch nicht gepusht sind: ``reset --hard origin/main``
+# nähme sie ebenso still weg. Sind sie da, wird nur nachgezogen; Schritt 6 pusht sie
+# dann zusammen mit dem Commit des Laufs.
+ERZEUGT=(docs state/ratings-cache.json state/preisverlauf.csv)
+git checkout -q -- "${ERZEUGT[@]}" 2>>"$PROTOKOLL"
+HANDARBEIT=$(git status --porcelain --untracked-files=no)
+
 if ! git fetch -q origin 2>>"$PROTOKOLL"; then
   sage "WARNUNG: git fetch fehlgeschlagen — arbeite mit dem lokalen Stand weiter"
+elif [ -n "$HANDARBEIT" ] || [ "$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)" != "0" ]; then
+  sage "WARNUNG: lokale Arbeit (nicht eingecheckt oder nicht gepusht) — kein Reset, nur Nachziehen:"
+  { printf '%s\n' "$HANDARBEIT"; git log --oneline origin/main..HEAD; } \
+    | sed '/^$/d; s/^/    /' | tee -a "$PROTOKOLL"
+  if git merge -q --ff-only origin/main 2>>"$PROTOKOLL"; then
+    sage "Stand nachgezogen: $(git log --oneline -1)"
+  else
+    sage "WARNUNG: Nachziehen nicht möglich — arbeite mit dem lokalen Stand weiter"
+  fi
 elif ! git reset --hard -q origin/main 2>>"$PROTOKOLL"; then
   sage "WARNUNG: git reset fehlgeschlagen — arbeite mit dem lokalen Stand weiter"
 else
