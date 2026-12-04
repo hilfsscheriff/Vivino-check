@@ -412,3 +412,83 @@ def test_die_stueckzahl_kommt_nie_aus_dem_weinnamen(adapter):
     o = _eins(adapter, _produkt(name="Anthoinette 6er-Aktion 2024"))
     assert (o.units or 1) == 1
     assert o.price_raw == 15.20
+
+
+# -- Serverseitig gerenderte Kacheln (seit Dezember 2026) -------------------
+# Am 04.12.2026 lieferten beide Shops die Kacheln plötzlich als fertiges HTML statt
+# als JSON im Alpine-Attribut. Der Adapter fand keine einzige Kachel mehr, beide
+# Quellen standen auf 0, und die Sperre hielt den Wochenlauf an. Die Vorlagen sind
+# echte, gekürzte Seiten jenes Tages.
+import gzip
+from pathlib import Path
+
+VORLAGEN = Path(__file__).parent / "fixtures"
+SEITE_ALLO = "https://www.alloboissons.ch/de/sortiment.html?promotions=true"
+
+
+def _vorlage(name):
+    return gzip.decompress((VORLAGEN / name).read_bytes()).decode()
+
+
+def _nach_artikel(offers):
+    return {o.article_no: o for o in offers}
+
+
+def test_html_kacheln_divo_werden_gelesen(adapter):
+    """Flasche einzeln kaufbar, Katalogpreis als Streichpreis, Name wie bisher."""
+    offers = _nach_artikel(adapter.parse(_vorlage("gabweb-divo-2026-12.html.gz"), SEITE))
+    amigne = offers["90135 75 2023"]
+    assert amigne.name == ("Amigne de Vétroz Grand Cru (2 Abeilles) 2023 "
+                           "Cave La Madeleine Valais AOC")
+    assert amigne.price_raw == 24.70
+    assert amigne.roh_ist_gebinde is False
+    assert amigne.reference_price == 27.50
+    assert amigne.vintage == 2023
+    assert amigne.url == "https://www.divo.ch/de/sortiment/artikel-90135%2075%202023.html"
+    assert adapter._hinweise == []
+
+
+def test_html_halbe_flasche_aus_der_holzkiste(adapter):
+    """„Holzkiste 12x37.5 cl": 25.80 je halbe Flasche sind 51.60 je 75 cl."""
+    offers = _nach_artikel(adapter.parse(_vorlage("gabweb-divo-2026-12.html.gz"), SEITE))
+    o = offers["91937 38 2022"]
+    assert o.price_raw == 25.80
+    assert o.price_per_bottle_incl_vat == 51.60
+    assert o.bottle_ml == 375
+
+
+def test_html_degustationskarton_nicht_vorraetiges_und_oel_bleiben_draussen(adapter):
+    offers = _nach_artikel(adapter.parse(_vorlage("gabweb-divo-2026-12.html.gz"), SEITE))
+    assert "93959 2026 12" not in offers          # Degustationskarton, 1x0 cl
+    assert not any("Roussanne" in o.name for o in offers.values())  # nicht vorrätig
+    assert not any("Huile" in o.name for o in offers.values())      # Olivenöl
+    assert len(offers) == 2
+
+
+def test_html_kacheln_allo_kartonzwang_und_warengruppe(allo):
+    """Allo verkauft nur Gebinde — auch die Holzkiste. Bier und Cola fallen heraus."""
+    offers = _nach_artikel(allo.parse(_vorlage("gabweb-allo-2026-12.html.gz"), SEITE_ALLO))
+    assert set(offers) == {"96508 75 2022", "97410 150 2021", "98824 75"}
+    castera = offers["96508 75 2022"]
+    assert castera.price_raw == 95.40
+    assert castera.price_per_bottle_incl_vat == 15.90
+    assert castera.roh_ist_gebinde is True
+    assert castera.units == 6
+    assert castera.reference_price == 20.00
+    assert "nur im Karton à 6" in castera.source_note
+
+
+def test_html_magnum_wird_auf_75cl_umgerechnet(allo):
+    offers = _nach_artikel(allo.parse(_vorlage("gabweb-allo-2026-12.html.gz"), SEITE_ALLO))
+    magnum = offers["97410 150 2021"]
+    assert magnum.price_raw == 359.40
+    assert magnum.price_per_bottle_incl_vat == 29.95
+    assert magnum.bottle_ml == 1500
+
+
+def test_html_kachel_ohne_gebinde_wird_als_unlesbar_gemeldet(adapter):
+    """Ändert sich das Kachel-Layout wieder, soll das als Lücke auffallen, nicht als 0."""
+    html = _vorlage("gabweb-divo-2026-12.html.gz").replace("Karton 6x75 cl", "Karton", 1)
+    offers = adapter.parse(html, SEITE)
+    assert len(offers) == 1
+    assert any("unlesbar" in h for h in adapter._hinweise), adapter._hinweise

@@ -115,6 +115,31 @@ _RE_LINKVORLAGE = re.compile(
 
 _RE_JAHR = re.compile(r"(?:19|20)\d\d")
 
+#: Die serverseitig gerenderte Kachel (seit Dezember 2026).
+_RE_ARTIKEL = re.compile(r"<article\b.*?</article>", re.S)
+
+#: Die Warengruppen stehen nicht mehr in der Kachel, sondern einmal für die ganze
+#: Liste im Analytics-Aufruf ``dataLayer.push({event: 'view_item_list', …})``.
+_RE_ITEM_LIST = re.compile(r"""['"]view_item_list['"]\s*,\s*ecommerce\s*:\s*(\{.*?\})\s*\}\s*\)""",
+                           re.S)
+
+#: "Karton 6x75 cl", "Holzkiste 12x37.5 cl", "Karton 1x0 cl" (Degustationskarton).
+_RE_GEBINDE = re.compile(r"^\s*(\S+)\s+(\d+)\s*x\s*(\d+(?:[.,]\d+)?)\s*cl\s*$", re.I)
+
+#: "24.70 / flasche", "148.20 / karton", "475.20 / holzkiste".
+_RE_PREIS = re.compile(
+    r">\s*([\d'’]+(?:[.,]\d{1,2})?)\s*</span>\s*<span[^>]*>\s*/\s*([^<\s][^<]*?)\s*<", re.S
+)
+
+#: "Katalogpreis: 27.50" (DIVO), "statt 1.80" (Alloboissons), je Flasche.
+_RE_STATT = re.compile(r"(?:Katalogpreis|statt|au lieu de|prix catalogue)\s*:?\s*([\d'’]+(?:[.,]\d{1,2})?)",
+                       re.I)
+
+_RE_RABATT = re.compile(r">\s*-\s*(\d+(?:[.,]\d+)?)\s*%\s*<")
+
+#: Einzelstück-Einheiten: wo die Kachel diese als Vorgabe im Mengenwähler zeigt,
+#: ist die Flasche einzeln kaufbar.
+_EINZELSTUECK = ("flasche", "bouteille", "einheit", "unité")
 
 class GabWebAdapter(RetailerAdapter):
     key = "gabweb"
@@ -126,18 +151,35 @@ class GabWebAdapter(RetailerAdapter):
         self._letzter_fehler = ""
 
     def parse(self, html: str, url: str) -> list[Offer]:
-        vorlage = self._linkvorlage(html)
+        # Seit Dezember 2026 rendert die Plattform die Kacheln auf dem Server
+        # (Datastar statt Alpine): kein JSON mehr im Attribut, keine Linkvorlage. Beide
+        # Formen werden gelesen — die alte, solange sie noch irgendwo ausgeliefert wird.
+        if 'x-data="product(' in html or "<article" not in html:
+            vorlage = self._linkvorlage(html)
+            # Sollzahl aus dem rohen HTML, nicht aus den Regex-Treffern: sonst zählt die
+            # Lückenmeldung nur, was sie ohnehin gefunden hat. Eine Kachel mit einem
+            # echten Anführungszeichen im Namen trifft der Regex nicht — und verschwände
+            # lautlos.
+            soll = html.count('x-data="product(')
+            rohe = [
+                (lambda t=t: json.loads(html_entities.unescape(t.group(1))))
+                for t in _RE_KACHEL.finditer(html)
+            ]
+        else:
+            vorlage = ""
+            gruppen = _warengruppen_der_liste(html)
+            soll = len(re.findall(r"<article\b", html))
+            rohe = [
+                (lambda k=k: _produkt_aus_kachel(k, gruppen, url))
+                for k in _RE_ARTIKEL.findall(html)
+            ]
         offers: list[Offer] = []
-        # Sollzahl aus dem rohen HTML, nicht aus den Regex-Treffern: sonst zählt die
-        # Lückenmeldung nur, was sie ohnehin gefunden hat. Eine Kachel mit einem echten
-        # Anführungszeichen im Namen trifft der Regex nicht — und verschwände lautlos.
-        soll = html.count('x-data="product(')
         gelesen = defekt = ohne_gruppe = wortfilter = ohne_aktion = 0
 
-        for treffer in _RE_KACHEL.finditer(html):
+        for lade in rohe:
             gelesen += 1
             try:
-                produkt = json.loads(html_entities.unescape(treffer.group(1)))
+                produkt = lade()
                 if not isinstance(produkt, dict):
                     raise TypeError("Kachel ist kein Objekt")
                 gruppe, _ = _warengruppen(produkt)
@@ -277,7 +319,7 @@ class GabWebAdapter(RetailerAdapter):
 
         return self.make_offer(
             name=_anzeigename(produkt),
-            url=_produktlink(vorlage, artikel, seite),
+            url=produkt.get("_url") or _produktlink(vorlage, artikel, seite),
             price_text=betrag,
             reference_text=referenz,
             gebinde_text=gebinde,
@@ -406,3 +448,120 @@ def _streichpreis(
         if abs((1 - betrag / kandidat) * 100 - beworben) <= RABATT_TOLERANZ:
             return kandidat
     return None
+
+
+# -- serverseitig gerenderte Kacheln (seit Dezember 2026) ---------------------
+def _warengruppen_der_liste(html: str) -> dict[str, dict]:
+    """Analytics-Posten je Artikelnummer aus ``view_item_list``.
+
+    Fehlt der Aufruf, ist jede Gruppe unbekannt — dann entscheidet der Wortfilter,
+    und die Bilanz meldet es als Lücke. Kein stiller Ausfall.
+    """
+    m = _RE_ITEM_LIST.search(html_entities.unescape(html))
+    if not m:
+        return {}
+    try:
+        daten = json.loads(m.group(1))
+    except ValueError:
+        return {}
+    posten = daten.get("items") if isinstance(daten, dict) else None
+    return {
+        str(p.get("item_id")): p
+        for p in (posten or [])
+        if isinstance(p, dict) and p.get("item_id")
+    }
+
+
+def _texte(fragment: str) -> list[str]:
+    """Die sichtbaren Textstücke eines HTML-Fragments, ohne SVG."""
+    ohne_svg = re.sub(r"<svg\b.*?</svg>", "", fragment, flags=re.S)
+    return [
+        t for t in (html_entities.unescape(s).strip()
+                    for s in re.split(r"<[^>]+>", ohne_svg))
+        if t
+    ]
+
+
+def _produkt_aus_kachel(kachel: str, gruppen: dict[str, dict], seite: str) -> dict:
+    """Baut aus der HTML-Kachel dasselbe Produktobjekt, das früher als JSON kam.
+
+    So gelten Warengruppe, Kartonzwang, Streichpreis und Flaschengrösse unverändert
+    — die Regeln sind an echten Seiten gemessen, nur die Quelle der Felder ist neu.
+    """
+    from urllib.parse import urljoin
+
+    link = re.search(r'<a\b[^>]*href="([^"]+)"[^>]*data-ga-select-item="([^"]+)"', kachel)
+    if not link:
+        raise ValueError("Kachel ohne Produktlink")
+    href, artikel = (html_entities.unescape(g) for g in link.groups())
+
+    h1 = re.search(r"<h1\b.*?</h1>", kachel, re.S)
+    name = " ".join(_texte(h1.group(0))) if h1 else ""
+    # Die Zusatzzeilen stehen an fester Stelle, auch leer: erst die Appellation
+    # (``description``), dann der Produzent (``extraDescription``). Die Artikelnummer
+    # folgt als letzte h2 in kleinerer Schrift.
+    zeilen = [
+        " ".join(_texte(h))
+        for h in re.findall(r'<h2\b[^>]*class="text-sm[^"]*"[^>]*>.*?</h2>', kachel, re.S)
+    ]
+    description = zeilen[0] if zeilen else ""
+    extra = zeilen[1] if len(zeilen) > 1 else ""
+
+    texte = _texte(kachel)
+    gebinde = next((m for m in map(_RE_GEBINDE.match, texte) if m), None)
+    if not gebinde:
+        raise ValueError(f"Gebinde nicht lesbar ({artikel})")
+    menge = int(gebinde.group(2))
+    kapazitaet = float(gebinde.group(3).replace(",", "."))
+
+    flasche = karton = None
+    for wert, einheit in _RE_PREIS.findall(kachel):
+        einheit = einheit.strip().lower()
+        if einheit in _EINZELSTUECK:
+            flasche = flasche or wert
+        else:
+            karton = karton or wert
+    if flasche is None and karton is None:
+        raise ValueError(f"kein Preis lesbar ({artikel})")
+
+    # Der Mengenwähler zeigt die vorgegebene Einheit, gekürzt ("Flas", "Kart",
+    # "Holz"). Steht dort die Flasche, ist sie einzeln kaufbar (DIVO); sonst nur das
+    # Gebinde (Alloboissons). Ohne Wähler steht "Derzeit nicht vorrätig".
+    waehler = kachel.find("quantity-selector")
+    vorgabe = (_texte(kachel[waehler:]) or [""])[-1].lower() if waehler >= 0 else ""
+    einzeln = bool(vorgabe) and any(e.startswith(vorgabe[:4]) for e in _EINZELSTUECK)
+    nicht_vorraetig = waehler < 0 or "nicht vorrätig" in " ".join(texte).lower()
+
+    statt = next((m.group(1) for m in map(_RE_STATT.search, texte) if m), None)
+    statt_betrag = _betrag(statt)
+    rabatt = _RE_RABATT.search(kachel)
+
+    produkt: dict = {
+        "id": artikel,
+        "name": name,
+        "description": description,
+        "extraDescription": extra,
+        "isSellable": True,
+        "isTemporarilyUnavailable": nicht_vorraetig,
+        "isSellableByUnit": einzeln,
+        "hasDeliveryDelay": "lieferverz" in " ".join(texte).lower(),
+        "conditioningDetail": {"capacity": kapazitaet},
+        "packaging": {"unit": "flasche", "main": "gebinde"},
+        "packagingDetails": {
+            "flasche": {"quantity": 1, "isSellable": einzeln},
+            "gebinde": {"quantity": menge, "isSellable": True},
+        },
+        "price": {"flasche": flasche, "gebinde": karton},
+        "gAData": {"items": [gruppen.get(artikel, {})]},
+        "_url": urljoin(seite, href),
+    }
+    if statt_betrag:
+        # Angeschrieben ist der Streichpreis je Flasche; für den Gebindepreis gilt er
+        # mal Stückzahl — sonst stünde Karton gegen Flasche.
+        produkt["insteadOfPrice"] = {
+            "flasche": statt_betrag,
+            "gebinde": round(statt_betrag * menge, 2),
+        }
+    if rabatt:
+        produkt["promotion"] = {"percent": float(rabatt.group(1).replace(",", "."))}
+    return produkt
