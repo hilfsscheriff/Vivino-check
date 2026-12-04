@@ -25,7 +25,9 @@ Massgeblich ist der Freitag dieser Woche (am Samstag: gestern).
 
 1. Kurzprotokoll ab dem letzten «── Wochenlauf gestartet» lesen.
 2. **Fertig** – «── Wochenlauf fertig», «── Nachlauf fertig», «── Handlauf fertig» oder
-   «Keine Änderung an der Seite» mit Datum ≥ Freitag: nichts tun, kurz «lief durch» antworten, keine Meldung.
+   «Keine Änderung an der Seite» mit Datum ≥ Freitag *und* der letzte Pages-Lauf ist grün
+   (`gh run list -R hilfsscheriff/Vivino-check -L 1`): nichts tun, kurz «lief durch»
+   antworten, keine Meldung. Pages rot → siehe Tabelle unten.
 3. **Läuft noch** – `state/.lauf.lock` existiert *und* `pgrep -f "wochenlauf.sh|nachlauf.sh"`
    findet einen Prozess: nichts tun («läuft noch»), der nächste Termin prüft wieder.
    Sperre da, aber kein Prozess: verwaiste Sperre aus einem Absturz → `rmdir` und weiter.
@@ -47,6 +49,7 @@ Massgeblich ist der Freitag dieser Woche (am Samstag: gestern).
 | «ABBRUCH: nur X bewertet gegenüber Y» | Welche Quellen fehlen? | wie eingebrochene Quelle; nie die Reissleine lockern |
 | «FEHLER beim Push» | `git status`, Fernstand | `git pull --rebase` und pushen; Anmeldefehler → melden |
 | Test- oder Startfehler (`uv`, Python) | Fehlermeldung | beheben, wenn klar; sonst melden |
+| Lauf «fertig», aber Seite nicht neu: Pages-Deploy rot (`gh run list -R hilfsscheriff/Vivino-check -L 3`) | `gh run view <id> --log-failed`, githubstatus.com | Störung bei GitHub → `gh run rerun <id>`, sonst beim nächsten Termin. Veraltete Action (z.B. 04.12.2026: «No artifacts named github-pages» mit upload-pages-artifact@v3/deploy-pages@v4) → `.github/workflows/pages.yml` auf die aktuellen Hauptversionen anheben, pushen |
 
 ### Eingebrochene Quelle
 
@@ -92,8 +95,10 @@ Sind mehrere Quellen eingebrochen, jede einzeln einordnen. `--trotzdem` nur, wen
   eingecheckte Handarbeit im Repo, die nicht vom Lauf stammt: nicht anfassen, nicht mit
   einchecken (nur gezielt die eigenen Dateien `git add`).
 - Nur in diesem Repo arbeiten. Nichts installieren ausser über `uv`.
-- Kein Erfolg ohne Beleg: «aufgeschaltet» erst, wenn `git push` geklappt hat und
-  `git log origin/main -1` den Commit zeigt.
+- Kein Erfolg ohne Beleg: «aufgeschaltet» erst, wenn `git push` geklappt hat, der
+  Pages-Lauf zu diesem Commit grün ist (`gh run list -R hilfsscheriff/Vivino-check -L 1`)
+  und die ausgelieferte Seite (`curl` mit `?x=<zufall>`) dieselbe Prüfsumme hat wie
+  `docs/index.html`.
 - Höchstens zwei Reparaturversuche je Termin. Bleibt es unklar: nichts veröffentlichen,
   der alte Stand bleibt online, melden.
 
