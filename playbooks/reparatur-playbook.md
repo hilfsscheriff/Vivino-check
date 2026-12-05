@@ -1,4 +1,4 @@
-# Reparatur-Agent für den Wochenlauf
+# Playbook: Reparatur des Wochenlaufs
 
 Eine geplante Claude-Aufgabe («Vivino Wein Scanner – Wochenlauf-Wächter») prüft am
 Freitag und Samstag, ob der Wochenlauf vom Freitag 07:00 durchgelaufen ist. Ist er es
@@ -6,8 +6,9 @@ nicht, sucht sie die Ursache, repariert, holt nach und schaltet die Seite auf. R
 das am 04.12.2026 so verlangt: «wenn der Durchlauf schief läuft, korrigieren, flicken
 und aufschalten».
 
-Diese Datei ist die Anleitung. Sie wird mit dem Code gepflegt; die Aufgabe liest sie bei
-jedem Lauf. Das Repo ist öffentlich: keine Adressen, Schlüssel oder Personendaten hier.
+Diese Datei ist das Playbook: die Anleitung, nach der der Agent (die geplante Aufgabe)
+handelt. Sie wird mit dem Code gepflegt; die Aufgabe liest sie bei jedem Lauf. Was
+persönlich ist (Mailadresse, Zeitplan), steht nur in der Aufgabe. Das Repo ist öffentlich: keine Adressen, Schlüssel oder Personendaten hier.
 
 ## Orte
 

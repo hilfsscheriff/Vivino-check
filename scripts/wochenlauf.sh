@@ -10,6 +10,8 @@
 #
 # Wird von ~/Library/LaunchAgents/ch.winecheck.wochenlauf.plist freitags gestartet.
 # Von Hand: bash scripts/wochenlauf.sh
+# Geht er schief, repariert der Waechter (geplante Claude-Aufgabe) nach
+# playbooks/reparatur-playbook.md und setzt mit scripts/nachlauf.sh fort.
 #
 # set -e fehlt mit Absicht: ein Fehlschlag in einem Schritt soll den Lauf nicht
 # stillschweigend beenden, sondern protokolliert und am Ende bewertet werden.

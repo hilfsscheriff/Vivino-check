@@ -12,6 +12,9 @@
 #   bash scripts/nachlauf.sh --ab report                    # nur Seite neu bauen
 #   bash scripts/nachlauf.sh --ab report --trotzdem         # Seitensperre aussetzen
 #
+# Wann welche Option gilt, regelt playbooks/reparatur-playbook.md (danach handelt der
+# Waechter, die geplante Claude-Aufgabe).
+#
 # --trotzdem nur nach einer Pruefung je Quelle: die eingebrochene Quelle hat diese
 # Woche wirklich keine Aktionen oder ist gesperrt — nie, wenn der Leser kaputt ist.
 #
