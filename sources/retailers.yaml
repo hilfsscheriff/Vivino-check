@@ -462,6 +462,26 @@ retailers:
     note: "Schreibt Produzent, Flaschengrösse und 'inkl. 8.1% MwSt.' je Kachel an."
     verified_at: "2026-08-08"
 
+  - key: granreserva
+    name: Gran Reserva
+    channel: Vinothek Wetzikon und Onlineshop, Lieferung
+    tier: 3
+    domain: granreserva.ch
+    adapter: granreserva
+    enabled: true
+    status: ok
+    urls:
+      # Eine Seite ohne Blättern, rund 100 Weine. Jahrgang und Füllmenge holt der
+      # Leser von den Detailseiten (robots.txt erlaubt beides).
+      - https://www.granreserva.ch/jetzt-in-aktion/
+    # Reiner Weinhandel bis auf Ibérico; die fallen über die Warengruppe im Pfad weg.
+    wine_only: true
+    vat_included: true
+    price_basis: bottle
+    private_label_brands: []
+    note: "Detailseite: 'Inkl. 8,1 % Mwst. zzgl. Versand'. Hinter Webland-Firewall."
+    verified_at: "2026-12-12"
+
   - key: wineoutlet
     name: Wine-Outlet
     channel: Onlineshop, Lieferung

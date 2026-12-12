@@ -26,6 +26,7 @@ from .adapters.denner import DennerAdapter
 from .adapters.flaschenpost import FlaschenpostAdapter
 from .adapters.gabweb import GabWebAdapter
 from .adapters.gerstl import GerstlAdapter
+from .adapters.granreserva import GranReservaAdapter
 from .adapters.moevenpick import MoevenpickAdapter
 from .adapters.aligro import AligroAdapter
 from .adapters.prodega import ProdegaAdapter
@@ -68,6 +69,7 @@ ADAPTERS: dict[str, type[RetailerAdapter]] = {
     "flaschenpost": FlaschenpostAdapter,
     "gabweb": GabWebAdapter,
     "gerstl": GerstlAdapter,
+    "granreserva": GranReservaAdapter,
     "moevenpick": MoevenpickAdapter,
     "prodega": ProdegaAdapter,
     "schubi": SchubiAdapter,

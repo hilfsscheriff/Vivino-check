@@ -70,6 +70,8 @@ _BLOCK_MARKERS = (
     "please enable js",
     "cf-browser-verification",
     "cf_chl_opt",
+    # Webland (Schweizer Hoster, u.a. granreserva.ch): Sperrseite mit HTTP 200.
+    "application firewall alert",
 )
 
 
