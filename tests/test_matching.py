@@ -1062,3 +1062,21 @@ def test_rangliste_reicht_das_weingut_durch():
     assert [h.decision.source_name for h in hits] == [
         "Ogier L'Oratoire des Papes Châteauneuf-du-Pape 2022"
     ]
+
+
+def test_zweiteiliger_chateau_name_sperrt_einteiligen():
+    """Gran Reservas „Château Fleur de Lisse" (CHF 31) trug die 4.1 aus 2516
+    Bewertungen von „Château La Fleur" — einem anderen Gut in Saint-Émilion. „Lisse"
+    fehlte, aber weder Rivalen- noch Kopfwort-Regel griff."""
+    d = match_wine("Chateau Fleur de Lisse Saint Emilion Grand Cru BIO",
+                   "Château La Fleur Saint-Émilion Grand Cru")
+    assert not d.matched
+    assert "Lisse" in d.reason
+
+
+def test_chateau_name_gegenproben():
+    """Derselbe Name mit Zusätzen bleibt ein Treffer: Bio-Zusatz, Familienname hinten."""
+    assert match_wine("Château de Beaucastel Bio 2021 Famille Perrin Châteauneuf-du-Pape AOC",
+                      "Château de Beaucastel Châteauneuf-du-Pape 2021").matched
+    assert match_wine("Chateau Fleur de Lisse Saint Emilion Grand Cru 2021",
+                      "Château Fleur de Lisse Saint-Émilion Grand Cru 2021").matched

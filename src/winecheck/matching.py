@@ -387,6 +387,48 @@ def _kopfwort_veto(retailer: _Prepared, source: _Prepared) -> str | None:
     )
 
 
+#: Bio-Kennzeichen beenden den Namen eines Châteaus: «Château Fleur de Lisse BIO».
+_BIO_WOERTER = frozenset({"bio", "organic", "biologique", "bioland", "demeter"})
+_RE_CHATEAU_ANFANG = re.compile(r"\s*ch[aâ]teau\s", re.I)
+
+
+def _chateau_kopf(prep: _Prepared) -> list[str]:
+    """Die unterscheidenden Wörter am Anfang, bis Appellation oder Bio-Zusatz."""
+    kopf: list[str] = []
+    for t in prep.tokens:
+        if t in _BIO_WOERTER or not is_distinctive(t):
+            break
+        kopf.append(t)
+    return kopf
+
+
+def _chateau_name_veto(retailer: _Prepared, source: _Prepared) -> str | None:
+    """Zweiteiliger Château-Name beim Händler, einteiliger in der Quelle: anderes Gut.
+
+    Gran Reservas «Château **Fleur de Lisse** Saint-Émilion Grand Cru» (CHF 31) trug die
+    4.1 aus 2516 Bewertungen von «Château **La Fleur** Saint-Émilion Grand Cru». Der
+    Abgleich hatte «Lisse fehlt» sogar vermerkt, aber keine Sperre griff: die Quelle
+    bringt kein eigenes Wort mit (Rivalen-Regel), und das erste Wort stimmt
+    (Kopfwort-Regel). Beim Château-Namen ist aber auch das zweite Wort der Name.
+
+    Bewusst eng: beide Namen beginnen mit «Château», das erste Wort stimmt, die Quelle
+    hat genau eines, und das zweite des Händlers fehlt ihr. Gemessen am 13.12.2026
+    über alle 7038 bewerteten Zuordnungen im Cache: trifft nur Fleur de Lisse. «Pichon
+    Longueville Baron» gegen «Château Pichon Baron» fiele ebenfalls darunter; das ist
+    der bewusste Preis (lieber eine Lücke als eine falsche Note).
+    """
+    if not (_RE_CHATEAU_ANFANG.match(retailer.raw) and _RE_CHATEAU_ANFANG.match(source.raw)):
+        return None
+    r_kopf, s_kopf = _chateau_kopf(retailer), _chateau_kopf(source)
+    if len(r_kopf) >= 2 and len(s_kopf) == 1 and r_kopf[0] == s_kopf[0] \
+            and r_kopf[1] not in source.known:
+        return (
+            f"Château-Name «{' '.join(w.capitalize() for w in r_kopf)}» beim Händler, nur "
+            f"«{s_kopf[0].capitalize()}» in der Quelle — anderes Gut"
+        )
+    return None
+
+
 
 def _prestige_prefix_veto(
     retailer: _Prepared, source: _Prepared, weingut: frozenset[str] = frozenset()
@@ -691,6 +733,7 @@ def match_wine(
         _distinctive_anchor_veto(r, s),
         _rival_producer_veto(r, s),
         _kopfwort_veto(r, s),
+        _chateau_name_veto(r, s),
         _prestige_prefix_veto(r, s, weingut),
         foreign_veto,
         _leading_cuvee_veto(r, s),
